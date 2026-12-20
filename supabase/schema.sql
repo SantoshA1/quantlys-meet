@@ -376,5 +376,33 @@ select pg_temp.ensure_policy('public','integration_exports','own integration exp
   $p$create policy "own integration exports delete" on public.integration_exports
   for delete to authenticated using (auth.uid() = user_id)$p$);
 
+-- -----------------------------------------------------------------------------
+-- agent persona (v3 characters). Idempotent. Hosted preview does not require
+-- this to be applied: the app falls back to browser storage.
+-- -----------------------------------------------------------------------------
+alter table public.meetings add column if not exists agent_persona jsonb;
+comment on column public.meetings.agent_persona is
+  'Optional {preset,name,tone} for this meeting''s AI agent. NULL = host default.';
+
+create table if not exists public.host_agent_prefs (
+  user_id    uuid primary key references auth.users(id) on delete cascade,
+  preset     text not null default 'q'        check (preset in ('q','moss','blink','orbit','puff')),
+  name       text not null default 'Quantlys' check (char_length(name) between 1 and 24),
+  tone       text not null default 'neutral'  check (tone in ('neutral','friendly','direct')),
+  voice      boolean not null default false,
+  updated_at timestamptz not null default now()
+);
+alter table public.host_agent_prefs enable row level security;
+
+select pg_temp.ensure_policy('public','host_agent_prefs','own agent prefs select',
+  $p$create policy "own agent prefs select" on public.host_agent_prefs for select to authenticated
+     using (auth.uid() = user_id)$p$);
+select pg_temp.ensure_policy('public','host_agent_prefs','own agent prefs insert',
+  $p$create policy "own agent prefs insert" on public.host_agent_prefs for insert to authenticated
+     with check (auth.uid() = user_id)$p$);
+select pg_temp.ensure_policy('public','host_agent_prefs','own agent prefs update',
+  $p$create policy "own agent prefs update" on public.host_agent_prefs for update to authenticated
+     using (auth.uid() = user_id) with check (auth.uid() = user_id)$p$);
+
 -- Make the new tables visible to the API right away.
 notify pgrst, 'reload schema';

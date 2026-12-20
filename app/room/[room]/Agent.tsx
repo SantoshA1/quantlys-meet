@@ -47,6 +47,18 @@ import {
 import {
   gapStripKicker, gapStripAria, gapStripCollapsedLabel,
 } from "@/lib/session-ui";
+import {
+  DEFAULT_PERSONA, agentLabel, displayAgentName, expressionFor, sanitizeIncomingPersona,
+  type Persona,
+} from "@/lib/agent-persona";
+import {
+  loadResolvedPersona, writeHostDefault, writeMeetingOverride,
+  readVoiceOn, writeVoiceOn, readTileHidden, writeTileHidden, writeMeetingAsks,
+  HOST_PERSONA_KEY,
+} from "@/lib/agent-persona-store";
+import { speakQuestionAloud } from "@/lib/agent-voice";
+import AgentFace from "./AgentFace";
+import AgentPicker from "./AgentPicker";
 
 /** Its own topic. Captions are a firehose and the agent speaks eight times an
  *  hour; sharing a channel would mean parsing every caption to find them. */
@@ -58,7 +70,8 @@ type Broadcast =
   | { kind: "ask"; ask: AgentAsk; open?: GapDim[]; highlightKey?: string }
   | { kind: "answer"; key: string; text: string; who: string; open?: GapDim[] }
   | { kind: "dismiss"; key: string; at: number }
-  | { kind: "gaps"; open: GapDim[]; highlightKey: string; agentOn: boolean };
+  | { kind: "gaps"; open: GapDim[]; highlightKey: string; agentOn: boolean; persona?: Persona; tileHidden?: boolean }
+  | { kind: "persona"; persona: Persona; tileHidden?: boolean };
 
 function normalizeGaps(list: unknown): GapDim[] {
   const seen = new Set<string>();
@@ -82,6 +95,7 @@ export default function Agent({
   captionsOn, enableCaptions, captionEpoch, captionNote,
   sessionMode = "meeting",
   gapsTop = 64,
+  roomNames = [],
 }: {
   room: string;
   /** the project this meeting belongs to, from /api/room/info */
@@ -101,6 +115,8 @@ export default function Agent({
   sessionMode?: SessionMode;
   /** Pixels from viewport top to sit BELOW the chrome bar — never over Leave / Settings. */
   gapsTop?: number;
+  /** Display names currently in the room, for the agent-name clash check. */
+  roomNames?: string[];
 }) {
   const [on, setOn] = useState(!!spec);
   const [asked, setAsked] = useState<AgentAsk[]>([]);
@@ -133,6 +149,18 @@ export default function Agent({
   const [remoteHighlight, setRemoteHighlight] = useState("");
   // Gap strip starts collapsed so chips never cover chrome; expand below the bar.
   const [gapsExpanded, setGapsExpanded] = useState(false);
+  const [persona, setPersona] = useState<Persona>(DEFAULT_PERSONA);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerScope, setPickerScope] = useState<"meeting" | "default">("meeting");
+  const [voiceOn, setVoiceOn] = useState(false);
+  const [caughtAt, setCaughtAt] = useState<number | null>(null);
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const [tileHiddenLocal, setTileHiddenLocal] = useState(false);
+  const [tileHiddenRoom, setTileHiddenRoom] = useState(false);
+  const [nowTick, setNowTick] = useState(0);
+  const personaRef = useRef(persona);
+  personaRef.current = persona;
+  const spokenAt = useRef(0);
 
   const startedAt = useRef(0);
   const lastAskAt = useRef(0);
@@ -177,6 +205,7 @@ export default function Agent({
         setCurrent((c) => (c && c.key === b.key ? null : c));
         setAsked((a) => a.map((x) => (x.key === b.key ? { ...x, answered: true } : x)));
         setRemoteHighlight((h) => (h === b.key ? "" : h));
+        setCaughtAt(Date.now());
         // Live answer closes that dim for the next ask — do not re-ask it.
         // Guests apply the host's remaining list when it rode along; otherwise
         // drop the answered key locally so the chip still leaves the strip.
@@ -189,6 +218,13 @@ export default function Agent({
           setOpen(normalizeGaps(b.open));
           setRoomOn(Boolean(b.agentOn));
           setRemoteHighlight(String(b.highlightKey || ""));
+          if (b.persona) setPersona(sanitizeIncomingPersona(b.persona));
+          if (typeof b.tileHidden === "boolean") setTileHiddenRoom(b.tileHidden);
+        }
+      } else if (b?.kind === "persona") {
+        if (!isHostRef.current) {
+          setPersona(sanitizeIncomingPersona(b.persona));
+          if (typeof b.tileHidden === "boolean") setTileHiddenRoom(b.tileHidden);
         }
       }
     } catch { /* a malformed frame is not worth a broken panel */ }
@@ -244,6 +280,32 @@ export default function Agent({
     return () => { alive = false; };
   }, [isHost, on, project, rubric, memory]);
 
+  useEffect(() => {
+    setPersona(loadResolvedPersona(room));
+    setVoiceOn(readVoiceOn());
+    setTileHiddenLocal(readTileHidden());
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const read = () => setReducedMotion(Boolean(mq.matches));
+    read();
+    mq.addEventListener?.("change", read);
+    return () => mq.removeEventListener?.("change", read);
+  }, [room]);
+
+  useEffect(() => {
+    if (!caughtAt) return;
+    const t = window.setTimeout(() => setNowTick(Date.now()), 3000);
+    return () => window.clearTimeout(t);
+  }, [caughtAt]);
+
+  useEffect(() => {
+    writeMeetingAsks(room, {
+      persona: { preset: persona.preset, name: persona.name, tone: persona.tone },
+      asks: asked.map((a) => ({
+        key: a.key, label: a.label, question: a.question, at: a.at, answered: Boolean(a.answered),
+      })),
+    });
+  }, [room, persona, asked]);
+
   // Spec sessions start with the agent already on, so the opening line has to
   // land without a click. Captions are the ears — turn them on if they aren't.
   useEffect(() => {
@@ -276,6 +338,8 @@ export default function Agent({
           askedKeys: state.asked.map((a) => a.key),
           spec: Boolean(spec),
           sessionMode,
+          persona: { preset: personaRef.current.preset, name: personaRef.current.name, tone: personaRef.current.tone },
+          tone: personaRef.current.tone,
         }),
       });
       const j = await r.json().catch(() => null);
@@ -379,6 +443,7 @@ export default function Agent({
       setCurrent(null);
       setAsked((a) => a.map((x) => (x.key === key ? { ...x, answered: true } : x)));
       setOpen(nextOpen);
+      setCaughtAt(Date.now());
     }
   }, [log, current, shout]);
 
@@ -387,7 +452,7 @@ export default function Agent({
     // The answer becomes part of the record the same way a spoken one does —
     // the PRD is built from the transcript, so an answer that only lived in a
     // React state would be an answer the PRD never sees.
-    const line = `${myName || "Someone"} answered "${current.question}": ${option}`;
+    const line = `${myName || "Someone"} answered ${agentLabel(persona)}'s question "${current.question}": ${option}`;
     try {
       localParticipant?.publishData?.(
         new TextEncoder().encode(JSON.stringify({
@@ -403,6 +468,7 @@ export default function Agent({
     setAsked((a) => a.map((x) => (x.key === key ? { ...x, answered: true } : x)));
     setOpen(nextOpen);
     setCurrent(null);
+    setCaughtAt(Date.now());
   }
 
   const doneCount = asked.filter((a) => a.answered).length;
@@ -415,7 +481,32 @@ export default function Agent({
     askOnScreen: Boolean(current),
   });
 
-  useGapBroadcast(shout, isHost, on, open, current?.key || "", Boolean(current));
+  useGapBroadcast(shout, isHost, on, open, current?.key || "", Boolean(current), persona, tileHiddenRoom);
+
+  const shownName = displayAgentName(persona, roomNames);
+  const expression = expressionFor({
+    agentOn,
+    questionShowing: Boolean(current),
+    caughtAt,
+    now: nowTick || Date.now(),
+    reducedMotion,
+  });
+  const tileVisible = agentOn && !tileHiddenLocal && !tileHiddenRoom;
+
+  useEffect(() => {
+    if (!current?.question || !voiceOn) return;
+    if (spokenAt.current === current.at) return;
+    spokenAt.current = current.at;
+    speakQuestionAloud(current.question);
+  }, [current?.at, current?.question, voiceOn]);
+
+  const applyPersona = (next: Persona, scope: "meeting" | "default") => {
+    setPersona(next);
+    if (scope === "default") writeHostDefault(next);
+    else writeMeetingOverride(room, next);
+    shout({ kind: "persona", persona: { ...next, voice: false }, tileHidden: tileHiddenRoom });
+    setPickerOpen(false);
+  };
 
   // An ask on screen should reveal the dim it closes — still below chrome.
   useEffect(() => {
@@ -425,38 +516,88 @@ export default function Agent({
   return (
     <>
       {isHost ? (
-        <button
-          className={`qmr-ghost qa-btn${on ? " qmr-on" : ""}`}
-          onClick={() => {
-            const next = !on;
-            setOn(next);
-            if (next && !captionsOn) enableCaptions();
-            setNote(next
-              ? (memory
-                  ? memoryOpeningLine(project, rubric.length, { turnedCaptionsOn: !captionsOn })
-                  : openingLine(project, rubric.length, { spec, turnedCaptionsOn: !captionsOn }))
-              : "");
-            if (next && !startedAt.current) startedAt.current = Date.now();
-          }}
-          aria-pressed={on}
-          title={
-            memory
-              ? (project
-                  ? `Ask oral-historian follow-ups so ${project}'s Memory package comes out rich`
-                  : "Ask oral-historian questions — chronology, people, turning points, sensory detail, lessons, quotes")
-              : (project
-                  ? `Ask follow-up questions so ${project}'s ${meta.artifact} comes out complete`
-                  : "This meeting has no project, so the agent asks the standard PRD questions")
-          }
-        >
-          {on
-            ? `Agent · ${asked.length}/${spec ? SPEC_MAX_QUESTIONS : MAX_QUESTIONS}`
-            : (memory ? "Memory agent" : "PRD agent")}
-        </button>
+        <>
+          <button
+            className={`qmr-ghost qa-btn${on ? " qmr-on" : ""}`}
+            onClick={() => {
+              const next = !on;
+              setOn(next);
+              if (next && !captionsOn) enableCaptions();
+              setNote(next
+                ? (memory
+                    ? memoryOpeningLine(project, rubric.length, { turnedCaptionsOn: !captionsOn })
+                    : openingLine(project, rubric.length, { spec, turnedCaptionsOn: !captionsOn }))
+                : "");
+              if (next && !startedAt.current) startedAt.current = Date.now();
+              if (next) {
+                shout({ kind: "persona", persona: { ...personaRef.current, voice: false }, tileHidden: tileHiddenRoom });
+                try {
+                  if (!window.localStorage.getItem(HOST_PERSONA_KEY) && !window.sessionStorage.getItem(`qm.agent.meeting.${room}`)) {
+                    setPickerOpen(true);
+                  }
+                } catch { setPickerOpen(true); }
+              }
+            }}
+            aria-pressed={on}
+            title={
+              memory
+                ? (project
+                    ? `Ask oral-historian follow-ups so ${project}'s Memory package comes out rich`
+                    : "Ask oral-historian questions — chronology, people, turning points, sensory detail, lessons, quotes")
+                : (project
+                    ? `Ask follow-up questions so ${project}'s ${meta.artifact} comes out complete`
+                    : "This meeting has no project, so the agent asks the standard PRD questions")
+            }
+          >
+            <AgentFace preset={persona.preset} expression={on ? expression : "listen"} size={20} name={shownName} />
+            {on
+              ? `${shownName} · ${asked.length}/${spec ? SPEC_MAX_QUESTIONS : MAX_QUESTIONS}`
+              : (memory ? "Memory agent" : "PRD agent")}
+          </button>
+          <button
+            type="button"
+            className="qmr-ghost qa-gear"
+            aria-label="Choose AI agent avatar and name"
+            title="Choose AI agent avatar and name"
+            onClick={() => setPickerOpen((v) => !v)}
+          >
+            ⚙
+          </button>
+        </>
       ) : current ? (
         <span className="qmr-ghost qa-btn qa-readonly" title={memory ? "The host's Memory agent is asking the room" : "The host's PRD agent is asking the room"}>
-          Agent asking…
+          <AgentFace preset={persona.preset} expression={reducedMotion ? "listen" : "ask"} size={20} name={shownName} />
+          {shownName} (AI) is asking…
         </span>
+      ) : null}
+
+      {isHost && pickerOpen ? (
+        <div className="qa-picker-pop">
+          <AgentPicker
+            value={persona}
+            roomNames={roomNames}
+            voiceOn={voiceOn}
+            onVoice={(next) => { setVoiceOn(next); writeVoiceOn(next); }}
+            saveLabel="Save"
+            showScope
+            scope={pickerScope}
+            onScope={setPickerScope}
+            onCancel={() => setPickerOpen(false)}
+            onSave={(next) => applyPersona(next, pickerScope)}
+          />
+          <label className="qa-voice">
+            <input
+              type="checkbox"
+              checked={tileHiddenRoom}
+              onChange={(e) => {
+                const hidden = e.target.checked;
+                setTileHiddenRoom(hidden);
+                shout({ kind: "persona", persona: { ...personaRef.current, voice: false }, tileHidden: hidden });
+              }}
+            />
+            Hide agent tile for the room
+          </label>
+        </div>
       ) : null}
 
       {/* Room-wide: everyone who received the ask broadcast sees the card —
@@ -512,7 +653,12 @@ export default function Agent({
       {current ? (
         <div className="qa-card" role="status" style={place}>
           <div className="qa-head">
-            <span className="qa-tag">{meta.artifact} · {current.label}</span>
+            <span className="qa-tag">
+              <AgentFace preset={persona.preset} expression={reducedMotion ? "listen" : "ask"} size={32} name={shownName} />
+              <b className="qa-who">{shownName}</b>
+              <span className="qa-ai">AI</span>
+              <span> · {current.label}</span>
+            </span>
             <button className="qa-x" aria-label="Dismiss"
               onClick={() => { shout({ kind: "dismiss", key: current.key, at: Date.now() }); setCurrent(null); }}>×</button>
           </div>
@@ -533,7 +679,7 @@ export default function Agent({
 
       {isHost && on && !current ? (
         <div className="qa-status" role="status" style={place}>
-          <b>{memory ? "Memory agent" : "PRD agent"}{project ? ` · ${project}` : ""}</b>
+          <b>{agentLabel(persona)}{project ? ` · ${project}` : ""}</b>
           <span>{busy ? "Thinking of a question…" : status}</span>
           {/* FIELD 2026-08-25: "I clicked on PRD Agent and I'm not clear what
               it is doing." Most of that was the auth bug — it switched itself
@@ -544,6 +690,23 @@ export default function Agent({
           {doneCount ? <span className="qa-done">{doneCount} answered</span> : null}
           {note ? <span className="qa-note">{note}</span> : null}
           {captionNote ? <span className="qa-note">{captionNote}</span> : null}
+        </div>
+      ) : null}
+
+      {tileVisible ? (
+        <div className={`qa-tile${current && reducedMotion ? " is-asking" : ""}${current ? " is-live" : ""}`}>
+          <AgentFace preset={persona.preset} expression={expression} size={72} name={shownName} />
+          <div className="qa-tile-meta">
+            <b>{shownName}</b>
+            <span className="qa-ai">AI</span>
+          </div>
+          <button
+            type="button"
+            className="qa-tile-hide"
+            onClick={() => { setTileHiddenLocal(true); writeTileHidden(true); }}
+          >
+            Hide
+          </button>
         </div>
       ) : null}
     </>
@@ -557,6 +720,8 @@ function useGapBroadcast(
   open: GapDim[],
   highlightKey: string,
   askOnScreen: boolean,
+  persona: Persona,
+  tileHidden: boolean,
 ) {
   const shoutRef = useRef(shout);
   shoutRef.current = shout;
@@ -566,8 +731,12 @@ function useGapBroadcast(
   hiRef.current = highlightKey;
   const onRef = useRef(on);
   onRef.current = on;
+  const personaRef = useRef(persona);
+  personaRef.current = persona;
+  const hideRef = useRef(tileHidden);
+  hideRef.current = tileHidden;
 
-  const sig = `${on ? 1 : 0}|${highlightKey}|${open.map((d) => d.key).join("|")}`;
+  const sig = `${on ? 1 : 0}|${highlightKey}|${open.map((d) => d.key).join("|")}|${persona.preset}|${persona.name}|${persona.tone}|${tileHidden ? 1 : 0}`;
   useEffect(() => {
     if (!isHost) return;
     shoutRef.current({
@@ -577,6 +746,8 @@ function useGapBroadcast(
       // An ask still on screen keeps the strip up for the room even if the
       // host just switched generation off.
       agentOn: onRef.current || Boolean(hiRef.current),
+      persona: { ...personaRef.current, voice: false },
+      tileHidden: hideRef.current,
     });
   }, [isHost, sig]);
 
@@ -588,6 +759,8 @@ function useGapBroadcast(
         open: openRef.current,
         highlightKey: hiRef.current,
         agentOn: onRef.current || Boolean(hiRef.current),
+        persona: { ...personaRef.current, voice: false },
+        tileHidden: hideRef.current,
       });
     }, 12000);
     return () => window.clearInterval(iv);
@@ -671,4 +844,50 @@ export const AGENT_CSS = `
   .qa-gaps { left:8px; max-width:calc(100vw - 16px); }
   .qa-gaps-kicker { display:none; }
 }
+.qa-btn { display:inline-flex; align-items:center; gap:6px; }
+.qa-gear { padding:4px 8px; }
+.qa-face { object-fit:cover; border-radius:8px; background:#0d1b1a; flex:0 0 auto; display:block; }
+.qa-mono { border-radius:8px; }
+.qa-tag { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.qa-who { color:#e9edf5; font-size:13px; letter-spacing:0; text-transform:none; }
+.qa-ai { display:inline-flex; align-items:center; justify-content:center; min-width:18px;
+  padding:1px 5px; border-radius:4px; background:#7fe0d6; color:#06110f; font-size:9px;
+  font-weight:700; letter-spacing:.08em; }
+.qa-picker-pop { position:fixed; z-index:80; top:72px; right:12px; width:min(360px, calc(100vw - 24px));
+  max-height:calc(100vh - 96px); overflow:auto; }
+.qa-picker { background:#0d1b1a; border:1px solid #14706a; border-radius:13px; padding:12px;
+  display:flex; flex-direction:column; gap:10px; box-shadow:0 18px 44px rgba(0,0,0,.6); color:#e9edf5; }
+.qa-picker-kicker { margin:0; font-size:10.5px; letter-spacing:.13em; text-transform:uppercase; color:#7fe0d6; }
+.qa-presets { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:6px; }
+.qa-preset { font:inherit; cursor:pointer; background:#123130; border:1px solid #1d4f4c; border-radius:10px;
+  padding:6px 4px; color:#cfe9e6; display:flex; flex-direction:column; align-items:center; gap:4px; font-size:11px; }
+.qa-preset.is-on, .qa-tone.is-on { border-color:#7fe0d6; box-shadow:0 0 0 1px #7fe0d6; }
+.qa-preset:focus-visible, .qa-tone:focus-visible, .qa-save:focus-visible, .qa-input:focus-visible {
+  outline:2px solid #7fe0d6; outline-offset:2px; }
+.qa-field { display:flex; flex-direction:column; gap:4px; font-size:12px; color:#8b93a5; }
+.qa-input { font:inherit; color:#e9edf5; background:#0b0e14; border:1px solid #1d4f4c; border-radius:8px; padding:7px 9px; }
+.qa-err { margin:0; color:#f0d9a6; font-size:12px; }
+.qa-tones { display:flex; gap:6px; }
+.qa-tone { font:inherit; font-size:12px; cursor:pointer; color:#cfe9e6; background:#123130;
+  border:1px solid #1d4f4c; border-radius:999px; padding:5px 10px; }
+.qa-voice, .qa-scope { display:flex; flex-direction:column; gap:4px; font-size:12px; color:#cfe9e6; }
+.qa-scope label, .qa-voice { flex-direction:row; align-items:center; gap:8px; }
+.qa-picker-actions { display:flex; justify-content:flex-end; gap:8px; }
+.qa-save { font:inherit; cursor:pointer; background:#00A99D; color:#031310; border:0; border-radius:8px; padding:7px 12px; font-weight:600; }
+.qa-tile { position:fixed; right:16px; bottom:108px; z-index:60; width:160px; min-height:90px;
+  background:#0d1b1a; border:1px solid #14706a; border-radius:12px; padding:8px;
+  display:flex; flex-direction:column; align-items:center; gap:6px; box-shadow:0 12px 30px rgba(0,0,0,.5); }
+.qa-tile.is-live { box-shadow:0 0 0 2px #14706a, 0 12px 30px rgba(0,0,0,.5); }
+.qa-tile.is-asking { box-shadow:0 0 0 3px #7fe0d6, 0 12px 30px rgba(0,0,0,.5); }
+.qa-tile .qa-face { width:100%; height:90px; object-fit:cover; border-radius:8px; }
+.qa-tile-meta { display:flex; align-items:center; gap:6px; color:#e9edf5; font-size:12px; }
+.qa-tile-hide { font:inherit; font-size:10px; letter-spacing:.08em; text-transform:uppercase; cursor:pointer;
+  color:#7fe0d6; background:transparent; border:0; padding:0; }
+@media (max-width: 720px) {
+  .qa-tile { width:40px; height:40px; min-height:40px; padding:0; border-radius:999px; overflow:hidden; right:10px; bottom:96px; }
+  .qa-tile .qa-face, .qa-tile .qa-mono { width:40px; height:40px; border-radius:999px; }
+  .qa-tile-meta, .qa-tile-hide { display:none; }
+  .qa-presets { grid-template-columns:repeat(3, minmax(0, 1fr)); }
+}
+.qh-panel .qa-picker { background:transparent; border:0; box-shadow:none; padding:0; }
 `;

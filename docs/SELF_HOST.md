@@ -57,6 +57,10 @@ Self-hosting the SFU keeps **media** off LiveKit Cloud. It does **not** automati
 7. Decide guest policy (`ALLOW_GUEST_JOIN` + public mirror).
 8. Rotate any keys that ever touched a shared or demo environment.
 
+## AI agent persona
+
+The host can pick Moss, Blink, Orbit, Puff, or the Quantlys Q monogram, name the agent, and set a tone. Character stills ship in `public/character-avatars/` on the preview branch. Redistribution terms for those generated images are still being checked before they land on `main`. Voice is optional, off by default, and uses the listener's browser speech voices.
+
 ## Not in this repo
 
 Quantlys **Conclave** and other Quantlys platform services stay closed. PRDs from this app are markdown you can paste into Linear, GitHub, or Conclave by hand — there is no Conclave import API.

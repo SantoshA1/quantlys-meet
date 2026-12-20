@@ -61,6 +61,8 @@ import {
   toTranscript, toUtterances, engineNote, engineBadge, pickEngine, toggleLabel,
 } from "@/lib/captions";
 import { keytermParams, sanitizeNames, sanitizeGlossary, MAX_GLOSSARY_TERMS, MAX_NAMES } from "@/lib/keyterms";
+import { shouldDropEchoCaption } from "@/lib/agent-voice";
+import { readMeetingAsks } from "@/lib/agent-persona-store";
 import { createCaptionController, type CaptionController, type Stopper } from "@/lib/caption-control";
 import { feedLevel, newSegment, rmsOf } from "@/lib/caption-relay";
 import { recentTranscript, type Catchup } from "@/lib/catchup";
@@ -1872,6 +1874,7 @@ function RoomHeader({ room, title, project, camWanted, micWanted, spec = false, 
           sessionMode: sessionModeRef.current,
           // What the take actually is — the host page labels it from this.
           video: recVideoMeta.current,
+          agent: readMeetingAsks(room),
         }),
       });
       const out = await r.json();
@@ -2079,7 +2082,7 @@ function RoomHeader({ room, title, project, camWanted, micWanted, spec = false, 
             Memory mode
           </span>
         ) : null}
-        <Agent room={room} project={project || ""} log={cc.log} myName={meName} spec={spec} isHost={isHost} captionsOn={cc.on} enableCaptions={cc.enable} captionEpoch={ccStartRef.current} captionNote={cc.note} sessionMode={sessionMode} gapsTop={headroom} />
+        <Agent room={room} project={project || ""} log={cc.log} myName={meName} spec={spec} isHost={isHost} captionsOn={cc.on} enableCaptions={cc.enable} captionEpoch={ccStartRef.current} captionNote={cc.note} sessionMode={sessionMode} gapsTop={headroom} roomNames={names} />
         <button className="qmr-ghost" onClick={copyInvite} title={invite}>
           {copied ? "Copied" : "Copy invite link"}
         </button>
@@ -2880,6 +2883,9 @@ function useCaptions(room: string, me: string, myName: string): CaptionsApi {
 
   const emit = useCallback(
     (c: Caption) => {
+      // Local echo of the agent's spoken question must not be captioned as
+      // this person, or the PRD could credit them with the agent's words.
+      if (shouldDropEchoCaption(c.text, Boolean(c.final))) return;
       setLog((l) => mergeCaption(l, c));
       try {
         send(new TextEncoder().encode(JSON.stringify(c)), { topic: CC_TOPIC });

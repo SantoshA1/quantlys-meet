@@ -27,6 +27,9 @@ import { readContext } from "@/lib/project-context";
 import {
   attributedTranscript, allowedLabels, attributionNote, type Attributed,
 } from "@/lib/prd-speakers";
+import {
+  agentLabel, sanitizeIncomingPersona, sanitizeAgentAsks, agentAsksPromptBlock,
+} from "@/lib/agent-persona";
 import { describeWorkflow, toMermaid, whiteboardNotes, type Workflow } from "@/lib/workflow";
 import {
   myRooms, roomsForProject, resolveProject, roomFromPath, mayReadRecording, type MeetingRow,
@@ -152,6 +155,7 @@ export async function POST(req: Request) {
     strokes?: any[] | null;
     boardSnapshotPath?: string | null;
     speakers?: Attributed;
+    agent?: { persona: ReturnType<typeof sanitizeIncomingPersona>; asks: ReturnType<typeof sanitizeAgentAsks> } | null;
   }> = [];
   for (const p of paths) {
     try {
@@ -184,6 +188,9 @@ export async function POST(req: Request) {
         workflow: (j?.workflow && typeof j.workflow === "object") ? (j.workflow as Workflow) : null,
         strokes: Array.isArray(j?.strokes) ? j.strokes : null,
         boardSnapshotPath: typeof j?.boardSnapshotPath === "string" ? j.boardSnapshotPath : null,
+        agent: j?.agent && typeof j.agent === "object"
+          ? { persona: sanitizeIncomingPersona(j.agent.persona), asks: sanitizeAgentAsks(j.agent.asks) }
+          : null,
       });
     } catch { /* one unreadable summary must not cost the whole project */ }
   }
@@ -244,7 +251,20 @@ export async function POST(req: Request) {
   // an attribution to it could only have been a guess.
   const inPrompt = newest.slice(newest.length - stitched.used).map((m) => m.speakers!).filter(Boolean);
   const allowed = allowedLabels(inPrompt);
-  const speakerCtx = { ...allowed, note: attributionNote(inPrompt) };
+  const agentAsks = newest.flatMap((m: any) =>
+    (m?.agent?.asks || []).map((a: any) => ({
+      ...a,
+      personaName: m.agent?.persona?.name,
+    }))
+  );
+  const latestAgent = [...newest].reverse().find((m: any) => m?.agent?.persona)?.agent?.persona;
+  const raisedBy = latestAgent ? agentLabel(latestAgent.name) : "";
+  const speakerCtx = {
+    ...allowed,
+    note: attributionNote(inPrompt),
+    agentLabel: raisedBy || undefined,
+    agentAsks: agentAsksPromptBlock(agentAsks) || undefined,
+  };
   // The most recent whiteboard that actually contained a flow. Later wins,
   // same as the transcripts — a team that redraws the diagram has changed
   // its mind about the diagram.
@@ -313,8 +333,8 @@ export async function POST(req: Request) {
       );
     }
     const userText = boardTextParts.length
-      ? `${prdPrompt(stitched.text, dims, meta, ctx, allowed)}\n\n---\n\n${boardTextParts.join("\n\n")}`
-      : prdPrompt(stitched.text, dims, meta, ctx, allowed);
+      ? `${prdPrompt(stitched.text, dims, meta, ctx, speakerCtx)}\n\n---\n\n${boardTextParts.join("\n\n")}`
+      : prdPrompt(stitched.text, dims, meta, ctx, speakerCtx);
 
     const userContent: any = boardImageDataUrl
       ? [
