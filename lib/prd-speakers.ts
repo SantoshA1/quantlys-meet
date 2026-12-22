@@ -166,9 +166,15 @@ export function allowedLabels(parts: Attributed[]): { names: string[]; labels: s
  *  nobody in these meetings. Case and spacing forgiven; spelling is not —
  *  "Kieran" for "Kiran" is a different person as far as a document goes. */
 export function matchLabel(given: unknown, allowed: string[]): string {
+  const raw = String(given ?? "").replace(/\s+/g, " ").trim();
+  if (!raw) return "";
+  // Agent labels are built AFTER cleanName, because cleanName strips "()".
+  // Compare the built "Name (AI agent)" form as written.
+  const exact = (allowed || []).find((a) => String(a).replace(/\s+/g, " ").trim().toLowerCase() === raw.toLowerCase());
+  if (exact) return exact;
   const g = cleanName(given).toLowerCase();
   if (!g) return "";
-  const hit = (allowed || []).find((a) => cleanName(a).toLowerCase() === g);
+  const hit = (allowed || []).find((a) => cleanName(a).toLowerCase() === g && !/\(AI agent\)$/i.test(String(a)));
   return hit || "";
 }
 
@@ -190,7 +196,7 @@ const KIND_ALIASES: Record<string, AttributionKind> = {
  *  have got from these meetings removed. An item whose only name was
  *  invented is KEPT, unattributed — the item is real even when the name is
  *  not, and the reader is better off seeing "unattributed" than nothing. */
-export function normalizeAttributions(raw: unknown, allowed: string[]): Attribution[] {
+export function normalizeAttributions(raw: unknown, allowed: string[], agentLabel?: string): Attribution[] {
   const rows: any[] = Array.isArray(raw) ? raw : [];
   const out: Attribution[] = [];
   const seen = new Set<string>();
@@ -204,7 +210,10 @@ export function normalizeAttributions(raw: unknown, allowed: string[]): Attribut
     if (seen.has(key)) continue;
     seen.add(key);
     const given = Array.isArray(r.by) ? r.by : (r.by ? [r.by] : []);
-    const by = Array.from(new Set(given.map((x: unknown) => matchLabel(x, allowed)).filter(Boolean))).slice(0, 5) as string[];
+    const pool = kind === "open_question" && agentLabel
+      ? [...allowed, agentLabel]
+      : allowed;
+    const by = Array.from(new Set(given.map((x: unknown) => matchLabel(x, pool)).filter(Boolean))).slice(0, 5) as string[];
     const item: Attribution = { kind, text, by };
     if (kind === "action_item") {
       const owner = matchLabel(r.owner, allowed);
@@ -221,15 +230,20 @@ export function normalizeAttributions(raw: unknown, allowed: string[]): Attribut
  *  is removed, and an attribution left with nobody in it says so. Free prose
  *  elsewhere in the document cannot be policed this way — the prompt covers
  *  it — but the one sanctioned place a name is asserted is checked. */
-const INLINE = /\((raised by|owner|owned by)\s*:?\s+([^()\n]{1,200})\)/gi;
+const INLINE = /\((raised by|owner|owned by)\s*:?\s+([^()\n]+(?:\s*\(AI agent\))?(?:\s*,\s*[^()\n]+(?:\s*\(AI agent\))?)*)\)/gi;
 
-export function scrubInlineNames(markdown: string, allowed: string[]): string {
+export function scrubInlineNames(markdown: string, allowed: string[], agentLabel?: string): string {
+  const pool = agentLabel ? [...allowed, agentLabel] : allowed;
   return String(markdown || "").replace(INLINE, (_m, verb: string, list: string) => {
-    const whole = matchLabel(list, allowed);
+    const whole = matchLabel(list, pool);
     const parts = whole ? [whole] : String(list).split(/\s*,\s*|\s+and\s+|\s*&\s*/i);
-    const kept = Array.from(new Set(parts.map((p) => matchLabel(p, allowed)).filter(Boolean)));
+    const kept = Array.from(new Set(parts.map((p) => matchLabel(p, pool)).filter(Boolean)));
     const v = String(verb).toLowerCase().startsWith("raised") ? "raised by" : "owner:";
-    return kept.length ? `(${v} ${kept.join(", ")})` : "(unattributed)";
+    // The agent may be named on an open question. A decision or owner mark
+    // that only names the agent is rewritten to unattributed.
+    const raised = String(verb).toLowerCase().startsWith("raised");
+    const filtered = kept.filter((n) => raised || !agentLabel || n !== agentLabel);
+    return filtered.length ? `(${v} ${filtered.join(", ")})` : "(unattributed)";
   });
 }
 

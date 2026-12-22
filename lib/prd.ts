@@ -404,7 +404,7 @@ export function normalizeReport(
   parsed: any,
   mode: string,
   model?: string,
-  speakers?: { labels: string[]; names: string[]; note?: string }
+  speakers?: { labels: string[]; names: string[]; note?: string; agentLabel?: string }
 ): Report {
   const dims = rubricFor(mode);
   const keys = dims.map((d) => d.key);
@@ -441,7 +441,7 @@ export function normalizeReport(
   });
 
   let prd = String(parsed?.prd || "").trim();
-  if (speakers) prd = scrubInlineNames(prd, speakers.labels);
+  if (speakers) prd = scrubInlineNames(prd, speakers.labels, speakers.agentLabel);
   const report = finalize(out, {
     summary: String(parsed?.summary || "").trim(),
     mode,
@@ -449,7 +449,7 @@ export function normalizeReport(
     model,
   });
   if (speakers) {
-    report.attributions = normalizeAttributions(parsed?.attributions, speakers.labels);
+    report.attributions = normalizeAttributions(parsed?.attributions, speakers.labels, speakers.agentLabel);
     report.speakers = [...speakers.names];
     if (speakers.note) report.attribution_note = speakers.note;
   }
@@ -705,7 +705,7 @@ export function projectPath(userId: string, projectName: string): string {
 /** The block that tells the model whose names it may use. Each transcript
  *  line is `[mm:ss] Label: words`; the labels listed here are the ONLY ones
  *  that may appear in an attribution, and the server checks afterwards. */
-export function speakersBlock(speakers?: { labels: string[]; names: string[] } | null): string {
+export function speakersBlock(speakers?: { labels: string[]; names: string[]; agentLabel?: string } | null): string {
   if (!speakers) return "";
   const names = (speakers.names || []).filter(Boolean);
   const others = (speakers.labels || []).filter((l) => l && !names.includes(l));
@@ -714,12 +714,22 @@ export function speakersBlock(speakers?: { labels: string[]; names: string[] } |
     lines.push("No speaker names are available for these meetings. Do NOT attribute");
     lines.push("anything to anyone: leave every `by` and `owner` empty and write no");
     lines.push("'(raised by …)' marks. Never infer a name from what was said.");
+    if (speakers.agentLabel) {
+      lines.push(`The AI agent in these meetings is labelled "${speakers.agentLabel}".`);
+      lines.push("You may use that label ONLY on an open question the agent raised.");
+    }
     return lines.join("\n");
   }
   lines.push("Lines are `[mm:ss] Label: words`. The label is the name the person");
   lines.push("typed when they joined. These are the ONLY names you may attribute to:");
   lines.push("");
   for (const n of names) lines.push(`- ${n}`);
+  if (speakers.agentLabel) {
+    lines.push("");
+    lines.push(`The AI agent in these meetings is labelled "${speakers.agentLabel}".`);
+    lines.push("You may use that label ONLY on an open question the agent raised.");
+    lines.push("Never credit a decision, requirement, or action item to the agent.");
+  }
   if (others.length) {
     lines.push("");
     lines.push("These labels are voices nobody could name. Use them exactly as");
@@ -735,7 +745,7 @@ export function prdPrompt(
   dims: Dim[],
   meta: { artifact: string; gate: string },
   ctx?: ProjectContext | null,
-  speakers?: { labels: string[]; names: string[] } | null
+  speakers?: { labels: string[]; names: string[]; agentLabel?: string; agentAsks?: string } | null
 ): string {
   const lines = ["Required dimensions:"];
   for (const d of dims) lines.push(`- ${d.key}: ${d.label} — ${d.desc}`);
@@ -750,6 +760,10 @@ export function prdPrompt(
   lines.push("is the current position.");
   lines.push("");
   lines.push(transcript.trim() || "(no transcripts yet)");
+  if (speakers?.agentAsks) {
+    lines.push("");
+    lines.push(speakers.agentAsks);
+  }
   const ctxBlock = contextBlock(ctx);
   if (ctxBlock) {
     lines.push("");

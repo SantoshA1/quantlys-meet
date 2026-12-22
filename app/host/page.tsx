@@ -12,6 +12,7 @@ import Search from "./Search";
 import Intelligence from "./Intelligence";
 import Prd, { PRD_CSS } from "./Prd";
 import Memory from "./Memory";
+import AgentPersonaSettings from "./AgentPersona";
 import RecoverTakes from "@/app/_recovery/RecoverTakes";
 import { readUnrecorded, unrecordedText, UNRECORDED_KEY } from "@/lib/leave-guard";
 import { nextUp, inWords, stillOpen } from "@/lib/intelligence";
@@ -877,6 +878,8 @@ export default function HostConsole() {
                 invitation and their calendar fills in the rest.</p> : null}
               {note ? <p className="qh-note">{note}</p> : null}
             </section>
+
+            <AgentPersonaSettings />
 
             {/* ── MEETING INTELLIGENCE ───────────────────────────────── */}
             <Intelligence userId={user.id} openItems={items} onTick={tick} />

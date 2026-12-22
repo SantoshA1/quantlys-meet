@@ -582,6 +582,10 @@ export function agentQuestionPrompt(opts: {
   spec?: boolean;
   /** light local intent tags from the recent caption window — hint only. */
   intents?: Array<{ intent: CaptionIntent; hits: number }>;
+  /** persona name shown in the room. Omitted callers keep today's prompt. */
+  name?: string;
+  /** Neutral adds no extra line. Friendly / Direct add exactly one. */
+  tone?: "neutral" | "friendly" | "direct";
 }): string {
   const brief = String(opts.brief || "").trim();
   const context = String(opts.context || "").trim();
@@ -596,8 +600,17 @@ export function agentQuestionPrompt(opts: {
   const intentLine = intents.length
     ? `Dominant intents in what they JUST said (local tags, verify against the transcript): ${intents.map((x) => x.intent).slice(0, 4).join(", ")}.`
     : "";
+  const personaName = String(opts.name || "").trim();
+  const tone = opts.tone === "friendly" || opts.tone === "direct" ? opts.tone : "neutral";
+  const toneLine = tone === "friendly"
+    ? "Phrase it warmly and briefly, like a helpful colleague."
+    : tone === "direct"
+      ? "Phrase it plainly and briefly. No softeners."
+      : "";
   return [
     `You are sitting in a live meeting about ${String(opts.projectName || "this project").trim() || "this project"}.`,
+    personaName ? `Your name in this meeting is ${personaName}. Never claim to be human.` : "",
+    toneLine,
     "You are driving to a complete PRD. Ask the single highest-leverage missing detail given what was JUST said. Never ignore recent context for a random rubric row.",
     stated,
     `The team is building a ${opts.artifact}, and one part of it is still open:`,
@@ -641,7 +654,7 @@ export function agentQuestionPrompt(opts: {
     "- Say in one plain sentence what this choice actually changes for them.",
     "",
     'Respond with STRICT JSON ONLY: {"question":"...","options":["...","..."],"why":"..."}',
-  ].filter(Boolean).join("\n");
+  ].filter((line) => line !== "").join("\n");
 }
 
 /** Parse the agent's reply, with the 0209 floor: a question never reaches a

@@ -19,6 +19,7 @@ import { acceptSessionMode } from "@/lib/memory";
 import { sendSpecIfDue, appUrl } from "@/lib/spec-email-send";
 import { acceptVideoMeta } from "@/lib/recording-quality";
 import { durationSecondsFromSummary } from "@/lib/recording-flush";
+import { sanitizeIncomingPersona, sanitizeAgentAsks } from "@/lib/agent-persona";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -425,6 +426,14 @@ export async function POST(req: Request) {
     // Raw strokes stay with the summary — converting to a workflow must not
     // drop what was drawn. Sidecar `${stem}.board.json` may also exist.
     strokes: Array.isArray(body.strokes) ? body.strokes.slice(0, 400) : null,
+    // Asks the on-screen agent raised. They are not in the audio, so the PRD
+    // reads them as structured data and may credit only still-open questions.
+    agent: body.agent && typeof body.agent === "object"
+      ? {
+          persona: sanitizeIncomingPersona((body.agent as any).persona),
+          asks: sanitizeAgentAsks((body.agent as any).asks),
+        }
+      : null,
     // JPEG snapshot of the board in the recordings bucket (same stem as the
     // video, suffix `.board.jpg`). Used for multimodal PRD when a vision
     // model is available.

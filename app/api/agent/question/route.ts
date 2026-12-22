@@ -32,6 +32,7 @@ import {
 } from "@/lib/memory";
 import { readContext } from "@/lib/project-context";
 import { agentQuestionPrompt, parseAgentQuestion, pickDimension, rankOpen, dropCoveredByRecent, detectIntents, MAX_QUESTIONS, SPEC_MAX_QUESTIONS, SPEC_MAX_PER_DIMENSION, MAX_PER_DIMENSION } from "@/lib/agent";
+import { acceptTone, sanitizeIncomingPersona } from "@/lib/agent-persona";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -78,6 +79,8 @@ export async function POST(req: Request) {
   const maxPer = spec ? SPEC_MAX_PER_DIMENSION : MAX_PER_DIMENSION;
   const asked: string[] = Array.isArray(body?.asked) ? body.asked.map(String).slice(0, maxQ) : [];
   const askedKeys: string[] = Array.isArray(body?.askedKeys) ? body.askedKeys.map(String).slice(0, 80) : [];
+  const persona = sanitizeIncomingPersona(body?.persona);
+  const tone = acceptTone(body?.tone ?? persona.tone);
 
   if (!recent && !spec) {
     return Response.json({ ask: false, reason: "Nothing has been said yet." });
@@ -193,6 +196,8 @@ export async function POST(req: Request) {
         context: ctxBlock,
         spec,
         intents,
+        name: persona.name,
+        tone,
       });
 
   try {
