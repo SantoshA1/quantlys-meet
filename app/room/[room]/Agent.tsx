@@ -617,9 +617,11 @@ export default function Agent({
         </div>
       ) : null}
 
-      {/* Room-wide: everyone who received the ask broadcast sees the card —
+      {/* Room-wide: everyone who received the ask broadcast sees the question —
           not only the host who toggled the agent on. Guests answer without
-          auth; only generation (/api/agent/question) stays host-signed-in. */}
+          auth; only generation (/api/agent/question) stays host-signed-in.
+          The question sits inside the agent window. The floating card is only
+          the fallback when that window is hidden, so the answers stay usable. */}
       {gaps.visible ? (
         <div
           ref={gapsRef}
@@ -667,7 +669,7 @@ export default function Agent({
         </div>
       ) : null}
 
-      {current ? (
+      {current && !tileVisible ? (
         <div className="qa-card" role="status" style={place}>
           <div className="qa-head">
             <span className="qa-tag">
@@ -719,6 +721,14 @@ export default function Agent({
           speaking={speaking}
           voiceOn={voiceOn}
           reducedMotion={reducedMotion}
+          ask={current}
+          memory={memory}
+          onPick={pick}
+          onDismiss={() => {
+            if (!current) return;
+            shout({ kind: "dismiss", key: current.key, at: Date.now() });
+            setCurrent(null);
+          }}
           onHide={() => { setTileHiddenLocal(true); writeTileHidden(true); }}
         />
       ) : agentOn && tileHiddenLocal && !tileHiddenRoom ? (
@@ -895,12 +905,34 @@ export const AGENT_CSS = `
 .qa-scope label, .qa-voice { flex-direction:row; align-items:center; gap:8px; }
 .qa-picker-actions { display:flex; justify-content:flex-end; gap:8px; }
 .qa-save { font:inherit; cursor:pointer; background:#00A99D; color:#031310; border:0; border-radius:8px; padding:7px 12px; font-weight:600; }
+/* LiveKit sets --lk-col-count from its track list and does not count the
+   portaled agent window. With one person that is 1 column, so the agent
+   drops under the participant. These rules lay the grid out from the tiles
+   that are actually on screen, including the agent, and win over LiveKit's
+   inline column count. */
+.lk-grid-layout[data-qa-tiles] {
+  grid-template-columns: repeat(var(--qa-col-count, 2), minmax(0, 1fr)) !important;
+  grid-template-rows: repeat(var(--qa-row-count, 1), minmax(0, 1fr)) !important;
+}
+@media (min-width: 721px) {
+  .lk-grid-layout:has(> .qa-participant):has(> .lk-participant-tile:not(.qa-participant)):not(:has(> .lk-participant-tile ~ .lk-participant-tile ~ .lk-participant-tile)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    grid-template-rows: minmax(0, 1fr) !important;
+  }
+}
+.lk-grid-layout > .qa-participant { order: 2; }
+.lk-grid-layout > .lk-participant-tile:not(.qa-participant) { order: 1; }
 .qa-participant { background:#0b1218; min-height:0; }
 .qa-participant-stage { position:relative; flex:1 1 auto; min-height:0; display:flex; align-items:center; justify-content:center;
   background:radial-gradient(circle at 50% 40%, #163330, #0b1218 70%); overflow:hidden; }
-.qa-participant-figure { position:relative; height:92%; max-width:92%; display:flex; align-items:center; justify-content:center; }
+.qa-participant.is-asking .qa-participant-stage { flex:0 1 38%; min-height:96px; }
+.qa-participant-figure { position:relative; height:92%; max-width:92%; display:flex; align-items:center; justify-content:center; transform-origin:50% 85%; }
 .qa-participant-figure .qa-face, .qa-participant-figure .qa-mono { width:auto; height:100%; max-width:100%; object-fit:contain; border-radius:0; background:transparent; }
-.qa-participant-stage.is-idle .qa-participant-figure { animation:qa-idle 3.6s ease-in-out infinite; }
+.qa-participant-stage.is-idle .qa-participant-figure { animation:qa-listen 4.4s ease-in-out infinite; }
+.qa-participant-stage.is-idle.is-blink .qa-participant-figure { animation-name:qa-blink-listen; }
+.qa-participant-stage.is-idle.is-moss .qa-participant-figure { animation-name:qa-moss-listen; }
+.qa-participant-stage.is-idle.is-orbit .qa-participant-figure { animation-name:qa-orbit-listen; }
+.qa-participant-stage.is-idle.is-puff .qa-participant-figure { animation-name:qa-puff-listen; }
 .qa-participant-stage.is-talk .qa-participant-figure { animation:qa-talk 1.1s ease-in-out infinite; }
 .qa-participant-stage.is-talk.is-moss .qa-participant-figure { animation-name:qa-moss-ask; }
 .qa-participant-stage.is-talk.is-blink .qa-participant-figure { animation-name:qa-blink-wave; }
@@ -910,13 +942,45 @@ export const AGENT_CSS = `
 .qa-mouth { position:absolute; height:7%; transform:translate(-50%, -50%); border-radius:50%;
   background:#1a2422; box-shadow:inset 0 -2px 0 rgba(255,255,255,.15); animation:qa-mouth .28s ease-in-out infinite; pointer-events:none; }
 .qa-participant.is-talking { box-shadow:inset 0 0 0 2px #7fe0d6; }
+.qa-participant.is-listening { box-shadow:inset 0 0 0 1px rgba(127,224,214,.35); }
 .qa-participant .qa-ai { margin-left:6px; }
 .qa-participant-hide { font:inherit; font-size:10px; letter-spacing:.08em; text-transform:uppercase; cursor:pointer;
   color:#cfe9e6; background:rgba(0,0,0,.5); border:0; border-radius:4px; padding:3px 6px; }
+.qa-participant-ask { flex:1 1 auto; min-height:0; overflow-x:hidden; overflow-y:auto; box-sizing:border-box;
+  margin:0 8px; padding:8px 10px; background:#0d1b1a; border:1px solid #14706a; border-radius:10px;
+  display:flex; flex-direction:column; gap:7px; }
+.qa-participant-ask .qa-q { font-size:14px; }
+.qa-participant-ask .qa-opt { white-space:normal; }
 .qa-tile-show { position:fixed; right:16px; bottom:108px; z-index:60; font:inherit; font-size:11px;
   letter-spacing:.08em; text-transform:uppercase; cursor:pointer; color:#06110f; background:#7fe0d6;
   border:0; border-radius:999px; padding:7px 12px; box-shadow:0 8px 20px rgba(0,0,0,.4); }
-@keyframes qa-idle { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-4px); } }
+@keyframes qa-listen {
+  0%,100% { transform:translate(0,0) rotate(0deg) scale(1); }
+  22% { transform:translate(-12px, 3px) rotate(-4deg) scale(1.02); }
+  48% { transform:translate(-4px, -10px) rotate(-1deg) scale(1.035); }
+  74% { transform:translate(10px, 1px) rotate(3.5deg) scale(1.015); }
+}
+@keyframes qa-blink-listen {
+  0%,100% { transform:translate(0,0) rotate(0deg); }
+  30% { transform:translate(-14px, 2px) rotate(-5deg); }
+  55% { transform:translate(-6px, -8px) rotate(-2deg); }
+  80% { transform:translate(8px, 0) rotate(3deg); }
+}
+@keyframes qa-moss-listen {
+  0%,100% { transform:translateY(0) rotate(0deg); }
+  35% { transform:translate(-8px, -6px) rotate(-3deg); }
+  70% { transform:translate(9px, 2px) rotate(2.5deg); }
+}
+@keyframes qa-orbit-listen {
+  0%,100% { transform:rotate(0deg) translateY(0); }
+  40% { transform:rotate(-6deg) translateY(-8px); }
+  75% { transform:rotate(5deg) translateY(2px); }
+}
+@keyframes qa-puff-listen {
+  0%,100% { transform:translateY(0) scale(1); }
+  40% { transform:translateY(-12px) scale(1.04); }
+  70% { transform:translateY(-3px) scale(1.015); }
+}
 @keyframes qa-talk { 0%,100% { transform:translateY(0) rotate(0deg); } 50% { transform:translateY(-6px) rotate(-1.2deg); } }
 @keyframes qa-moss-ask { 0%,100% { transform:translateY(0) rotate(0deg); } 40% { transform:translateY(-8px) rotate(-2deg); } 70% { transform:translateY(-3px) rotate(1.5deg); } }
 @keyframes qa-blink-wave { 0%,100% { transform:rotate(0deg); } 35% { transform:rotate(-3deg) translateY(-4px); } 70% { transform:rotate(3deg); } }
