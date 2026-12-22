@@ -56,7 +56,8 @@ import {
   readVoiceOn, writeVoiceOn, readTileHidden, writeTileHidden, writeMeetingAsks,
   HOST_PERSONA_KEY,
 } from "@/lib/agent-persona-store";
-import { speakQuestionAloud, cancelAgentSpeech, unlockAgentSpeech } from "@/lib/agent-voice";
+import { speakQuestionAloud, cancelAgentSpeech, unlockAgentSpeech, subscribeAgentSpeech } from "@/lib/agent-voice";
+import AgentParticipantWindow from "./AgentParticipantWindow";
 import AgentFace from "./AgentFace";
 import AgentPicker from "./AgentPicker";
 
@@ -158,6 +159,7 @@ export default function Agent({
   const [tileHiddenLocal, setTileHiddenLocal] = useState(false);
   const [tileHiddenRoom, setTileHiddenRoom] = useState(false);
   const [nowTick, setNowTick] = useState(0);
+  const [speaking, setSpeaking] = useState(false);
   const personaRef = useRef(persona);
   personaRef.current = persona;
   const spokenAt = useRef(0);
@@ -506,6 +508,7 @@ export default function Agent({
   }, [current]);
 
   useEffect(() => () => { cancelAgentSpeech(); }, []);
+  useEffect(() => subscribeAgentSpeech(setSpeaking), []);
 
   const applyPersona = (next: Persona, scope: "meeting" | "default") => {
     setPersona(next);
@@ -708,20 +711,16 @@ export default function Agent({
       ) : null}
 
       {tileVisible ? (
-        <div className={`qa-tile${current && reducedMotion ? " is-asking" : ""}${current ? " is-live" : ""}`}>
-          <AgentFace preset={persona.preset} expression={expression} size={72} name={shownName} />
-          <div className="qa-tile-meta">
-            <b>{shownName}</b>
-            <span className="qa-ai">AI</span>
-          </div>
-          <button
-            type="button"
-            className="qa-tile-hide"
-            onClick={() => { setTileHiddenLocal(true); writeTileHidden(true); }}
-          >
-            Hide
-          </button>
-        </div>
+        <AgentParticipantWindow
+          preset={persona.preset}
+          name={shownName}
+          expression={expression}
+          questionShowing={Boolean(current)}
+          speaking={speaking}
+          voiceOn={voiceOn}
+          reducedMotion={reducedMotion}
+          onHide={() => { setTileHiddenLocal(true); writeTileHidden(true); }}
+        />
       ) : agentOn && tileHiddenLocal && !tileHiddenRoom ? (
         <button
           type="button"
@@ -896,22 +895,38 @@ export const AGENT_CSS = `
 .qa-scope label, .qa-voice { flex-direction:row; align-items:center; gap:8px; }
 .qa-picker-actions { display:flex; justify-content:flex-end; gap:8px; }
 .qa-save { font:inherit; cursor:pointer; background:#00A99D; color:#031310; border:0; border-radius:8px; padding:7px 12px; font-weight:600; }
-.qa-tile { position:fixed; right:16px; bottom:108px; z-index:60; width:160px; min-height:90px;
-  background:#0d1b1a; border:1px solid #14706a; border-radius:12px; padding:8px;
-  display:flex; flex-direction:column; align-items:center; gap:6px; box-shadow:0 12px 30px rgba(0,0,0,.5); }
-.qa-tile.is-live { box-shadow:0 0 0 2px #14706a, 0 12px 30px rgba(0,0,0,.5); }
-.qa-tile.is-asking { box-shadow:0 0 0 3px #7fe0d6, 0 12px 30px rgba(0,0,0,.5); }
-.qa-tile .qa-face { width:100%; height:90px; object-fit:cover; border-radius:8px; }
-.qa-tile-meta { display:flex; align-items:center; gap:6px; color:#e9edf5; font-size:12px; }
-.qa-tile-hide { font:inherit; font-size:10px; letter-spacing:.08em; text-transform:uppercase; cursor:pointer;
-  color:#7fe0d6; background:transparent; border:0; padding:0; }
+.qa-participant { background:#0b1218; min-height:0; }
+.qa-participant-stage { position:relative; flex:1 1 auto; min-height:0; display:flex; align-items:center; justify-content:center;
+  background:radial-gradient(circle at 50% 40%, #163330, #0b1218 70%); overflow:hidden; }
+.qa-participant-figure { position:relative; height:92%; max-width:92%; display:flex; align-items:center; justify-content:center; }
+.qa-participant-figure .qa-face, .qa-participant-figure .qa-mono { width:auto; height:100%; max-width:100%; object-fit:contain; border-radius:0; background:transparent; }
+.qa-participant-stage.is-idle .qa-participant-figure { animation:qa-idle 3.6s ease-in-out infinite; }
+.qa-participant-stage.is-talk .qa-participant-figure { animation:qa-talk 1.1s ease-in-out infinite; }
+.qa-participant-stage.is-talk.is-moss .qa-participant-figure { animation-name:qa-moss-ask; }
+.qa-participant-stage.is-talk.is-blink .qa-participant-figure { animation-name:qa-blink-wave; }
+.qa-participant-stage.is-talk.is-orbit .qa-participant-figure { animation-name:qa-orbit-ask; }
+.qa-participant-stage.is-talk.is-puff .qa-participant-figure { animation-name:qa-puff-ask; }
+.qa-participant-stage.is-still .qa-participant-figure { animation:none; }
+.qa-mouth { position:absolute; height:7%; transform:translate(-50%, -50%); border-radius:50%;
+  background:#1a2422; box-shadow:inset 0 -2px 0 rgba(255,255,255,.15); animation:qa-mouth .28s ease-in-out infinite; pointer-events:none; }
+.qa-participant.is-talking { box-shadow:inset 0 0 0 2px #7fe0d6; }
+.qa-participant .qa-ai { margin-left:6px; }
+.qa-participant-hide { font:inherit; font-size:10px; letter-spacing:.08em; text-transform:uppercase; cursor:pointer;
+  color:#cfe9e6; background:rgba(0,0,0,.5); border:0; border-radius:4px; padding:3px 6px; }
 .qa-tile-show { position:fixed; right:16px; bottom:108px; z-index:60; font:inherit; font-size:11px;
   letter-spacing:.08em; text-transform:uppercase; cursor:pointer; color:#06110f; background:#7fe0d6;
   border:0; border-radius:999px; padding:7px 12px; box-shadow:0 8px 20px rgba(0,0,0,.4); }
+@keyframes qa-idle { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-4px); } }
+@keyframes qa-talk { 0%,100% { transform:translateY(0) rotate(0deg); } 50% { transform:translateY(-6px) rotate(-1.2deg); } }
+@keyframes qa-moss-ask { 0%,100% { transform:translateY(0) rotate(0deg); } 40% { transform:translateY(-8px) rotate(-2deg); } 70% { transform:translateY(-3px) rotate(1.5deg); } }
+@keyframes qa-blink-wave { 0%,100% { transform:rotate(0deg); } 35% { transform:rotate(-3deg) translateY(-4px); } 70% { transform:rotate(3deg); } }
+@keyframes qa-orbit-ask { 0%,100% { transform:translateY(0) rotate(0deg); } 50% { transform:translateY(-7px) rotate(4deg); } }
+@keyframes qa-puff-ask { 0%,100% { transform:translateY(0) scale(1); } 50% { transform:translateY(-8px) scale(1.03); } }
+@keyframes qa-mouth { 0%,100% { transform:translate(-50%, -50%) scaleY(.35); } 50% { transform:translate(-50%, -50%) scaleY(1); } }
+@media (prefers-reduced-motion: reduce) {
+  .qa-participant-figure, .qa-mouth { animation:none !important; }
+}
 @media (max-width: 720px) {
-  .qa-tile { width:40px; height:40px; min-height:40px; padding:0; border-radius:999px; overflow:hidden; right:10px; bottom:96px; }
-  .qa-tile .qa-face, .qa-tile .qa-mono { width:40px; height:40px; border-radius:999px; }
-  .qa-tile-meta, .qa-tile-hide { display:none; }
   .qa-tile-show { right:10px; bottom:96px; }
   .qa-presets { grid-template-columns:repeat(3, minmax(0, 1fr)); }
 }

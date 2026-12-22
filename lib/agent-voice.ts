@@ -5,6 +5,16 @@ import { pickNaturalVoice, isAgentEcho, ECHO_WINDOW_MS, type VoiceLike } from ".
 
 let lastSpoken: { question: string; at: number } | null = null;
 let speakGen = 0;
+const speechListeners = new Set<(speaking: boolean) => void>();
+
+function setSpeaking(speaking: boolean) {
+  for (const fn of speechListeners) fn(speaking);
+}
+
+export function subscribeAgentSpeech(fn: (speaking: boolean) => void): () => void {
+  speechListeners.add(fn);
+  return () => { speechListeners.delete(fn); };
+}
 
 /** How long to wait for the browser to publish its voice list. */
 export const VOICE_LOAD_MS = 1200;
@@ -29,6 +39,7 @@ export function shouldDropEchoCaption(text: string, final: boolean, now = Date.n
 
 export function cancelAgentSpeech() {
   speakGen += 1;
+  setSpeaking(false);
   if (typeof window === "undefined" || !window.speechSynthesis) return;
   try { window.speechSynthesis.cancel(); } catch { /* already stopped */ }
 }
@@ -93,7 +104,10 @@ export async function speakQuestionAloud(
       if (gen !== speakGen) return;
       started = true;
       markSpokenQuestion(text);
+      setSpeaking(true);
     };
+    utter.onend = () => { if (gen === speakGen) setSpeaking(false); };
+    utter.onerror = () => { if (gen === speakGen) setSpeaking(false); };
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(utter);
     window.setTimeout(() => {
