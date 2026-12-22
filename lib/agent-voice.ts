@@ -1,9 +1,16 @@
 // Local speech for the agent's question. $0: the browser's speechSynthesis
 // on this device. Off unless the listener turned it on.
 
-import { pickNaturalVoice, isAgentEcho, ECHO_WINDOW_MS } from "./agent-persona.ts";
+import { pickNaturalVoice, isAgentEcho, ECHO_WINDOW_MS, type VoiceLike } from "./agent-persona.ts";
 
 let lastSpoken: { question: string; at: number } | null = null;
+let speakGen = 0;
+
+/** How long to wait for the browser to publish its voice list. */
+export const VOICE_LOAD_MS = 1200;
+/** If speech has not started by then, the browser held it. Cancel so a later
+ *  click, such as Leave, cannot play the question. */
+export const SPEECH_START_GRACE_MS = 1400;
 
 export function markSpokenQuestion(question: string, at = Date.now()) {
   lastSpoken = { question: String(question || ""), at };
@@ -20,20 +27,80 @@ export function shouldDropEchoCaption(text: string, final: boolean, now = Date.n
   return isAgentEcho(text, lastSpoken.question);
 }
 
-export function speakQuestionAloud(question: string): boolean {
+export function cancelAgentSpeech() {
+  speakGen += 1;
+  if (typeof window === "undefined" || !window.speechSynthesis) return;
+  try { window.speechSynthesis.cancel(); } catch { /* already stopped */ }
+}
+
+type SynthLike = {
+  getVoices: () => VoiceLike[];
+  addEventListener?: (type: string, fn: () => void) => void;
+  removeEventListener?: (type: string, fn: () => void) => void;
+  onvoiceschanged?: ((ev: Event) => void) | null;
+};
+
+/** getVoices() is often empty on the first call. Wait for voiceschanged. */
+export function waitForVoices(
+  synth: SynthLike | null | undefined,
+  timeoutMs = VOICE_LOAD_MS
+): Promise<VoiceLike[]> {
+  if (!synth) return Promise.resolve([]);
+  const ready = synth.getVoices() || [];
+  if (ready.length) return Promise.resolve(ready);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      synth.removeEventListener?.("voiceschanged", finish);
+      resolve(synth.getVoices() || []);
+    };
+    synth.addEventListener?.("voiceschanged", finish);
+    setTimeout(finish, timeoutMs);
+  });
+}
+
+/** Call from the click that turns voice on, so a later question can speak
+ *  without waiting for an unrelated gesture. Speaks nothing audible. */
+export function unlockAgentSpeech() {
+  if (typeof window === "undefined" || !window.speechSynthesis) return;
+  try {
+    const utter = new SpeechSynthesisUtterance(" ");
+    utter.volume = 0;
+    window.speechSynthesis.speak(utter);
+  } catch { /* the question path still tries */ }
+}
+
+export async function speakQuestionAloud(
+  question: string,
+  stillWanted: () => boolean = () => true
+): Promise<boolean> {
   const text = String(question || "").trim();
   if (!text) return false;
   if (typeof window === "undefined" || !window.speechSynthesis) return false;
+  const gen = ++speakGen;
   try {
-    const voices = window.speechSynthesis.getVoices() || [];
+    const voices = await waitForVoices(window.speechSynthesis);
+    if (gen !== speakGen || !stillWanted()) return false;
     const pick = pickNaturalVoice(voices);
     const utter = new SpeechSynthesisUtterance(text);
     if (pick) utter.voice = pick as SpeechSynthesisVoice;
     utter.lang = (pick && pick.lang) || "en-US";
     utter.rate = 1;
+    let started = false;
+    utter.onstart = () => {
+      if (gen !== speakGen) return;
+      started = true;
+      markSpokenQuestion(text);
+    };
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(utter);
-    markSpokenQuestion(text);
+    window.setTimeout(() => {
+      if (gen !== speakGen || started) return;
+      // Held speech must not survive until Leave or another click.
+      try { window.speechSynthesis.cancel(); } catch { /* already stopped */ }
+    }, SPEECH_START_GRACE_MS);
     return true;
   } catch {
     return false;

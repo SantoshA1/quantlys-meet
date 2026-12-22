@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import AgentPicker from "@/app/room/[room]/AgentPicker";
 import { DEFAULT_PERSONA, type Persona } from "@/lib/agent-persona";
 import { readHostDefault, writeHostDefault, readVoiceOn, writeVoiceOn } from "@/lib/agent-persona-store";
+import { unlockAgentSpeech } from "@/lib/agent-voice";
 
 export default function AgentPersonaSettings() {
   const [persona, setPersona] = useState<Persona>(DEFAULT_PERSONA);
@@ -27,7 +28,7 @@ export default function AgentPersonaSettings() {
         value={persona}
         roomNames={[]}
         voiceOn={voiceOn}
-        onVoice={(on) => { setVoiceOn(on); writeVoiceOn(on); }}
+        onVoice={(on) => { setVoiceOn(on); writeVoiceOn(on); if (on) unlockAgentSpeech(); }}
         saveLabel="Save default"
         onSave={(next) => {
           writeHostDefault(next);

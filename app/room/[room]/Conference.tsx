@@ -61,7 +61,7 @@ import {
   toTranscript, toUtterances, engineNote, engineBadge, pickEngine, toggleLabel,
 } from "@/lib/captions";
 import { keytermParams, sanitizeNames, sanitizeGlossary, MAX_GLOSSARY_TERMS, MAX_NAMES } from "@/lib/keyterms";
-import { shouldDropEchoCaption } from "@/lib/agent-voice";
+import { shouldDropEchoCaption, cancelAgentSpeech } from "@/lib/agent-voice";
 import { readMeetingAsks } from "@/lib/agent-persona-store";
 import { createCaptionController, type CaptionController, type Stopper } from "@/lib/caption-control";
 import { feedLevel, newSegment, rmsOf } from "@/lib/caption-relay";
@@ -1702,6 +1702,7 @@ function RoomHeader({ room, title, project, camWanted, micWanted, spec = false, 
   }
 
   async function leaveNow() {
+    cancelAgentSpeech();
     setConfirmLeave("");
     // Stop and upload BEFORE disconnecting. If the upload outlives the wait,
     // the browser copy (lib/take-store.ts) is recovered on the next page.
@@ -2088,7 +2089,9 @@ function RoomHeader({ room, title, project, camWanted, micWanted, spec = false, 
         </button>
         <button
           className="qmr-leave"
+          onPointerDown={() => cancelAgentSpeech()}
           onClick={() => {
+            cancelAgentSpeech();
             const intent = leaveIntent({
               recording: recording || vRec.current?.state === "recording",
               busy: status?.kind === "busy",

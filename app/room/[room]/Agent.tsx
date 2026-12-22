@@ -56,7 +56,7 @@ import {
   readVoiceOn, writeVoiceOn, readTileHidden, writeTileHidden, writeMeetingAsks,
   HOST_PERSONA_KEY,
 } from "@/lib/agent-persona-store";
-import { speakQuestionAloud } from "@/lib/agent-voice";
+import { speakQuestionAloud, cancelAgentSpeech, unlockAgentSpeech } from "@/lib/agent-voice";
 import AgentFace from "./AgentFace";
 import AgentPicker from "./AgentPicker";
 
@@ -497,13 +497,23 @@ export default function Agent({
     if (!current?.question || !voiceOn) return;
     if (spokenAt.current === current.at) return;
     spokenAt.current = current.at;
-    speakQuestionAloud(current.question);
+    const at = current.at;
+    void speakQuestionAloud(current.question, () => spokenAt.current === at);
   }, [current?.at, current?.question, voiceOn]);
+
+  useEffect(() => {
+    if (!current) cancelAgentSpeech();
+  }, [current]);
+
+  useEffect(() => () => { cancelAgentSpeech(); }, []);
 
   const applyPersona = (next: Persona, scope: "meeting" | "default") => {
     setPersona(next);
     if (scope === "default") writeHostDefault(next);
     else writeMeetingOverride(room, next);
+    // Choosing an avatar shows that avatar's tile again after a local Hide.
+    setTileHiddenLocal(false);
+    writeTileHidden(false);
     shout({ kind: "persona", persona: { ...next, voice: false }, tileHidden: tileHiddenRoom });
     setPickerOpen(false);
   };
@@ -577,7 +587,11 @@ export default function Agent({
             value={persona}
             roomNames={roomNames}
             voiceOn={voiceOn}
-            onVoice={(next) => { setVoiceOn(next); writeVoiceOn(next); }}
+            onVoice={(next) => {
+              setVoiceOn(next);
+              writeVoiceOn(next);
+              if (next) unlockAgentSpeech();
+            }}
             saveLabel="Save"
             showScope
             scope={pickerScope}
@@ -708,6 +722,14 @@ export default function Agent({
             Hide
           </button>
         </div>
+      ) : agentOn && tileHiddenLocal && !tileHiddenRoom ? (
+        <button
+          type="button"
+          className="qa-tile-show"
+          onClick={() => { setTileHiddenLocal(false); writeTileHidden(false); }}
+        >
+          Show agent
+        </button>
       ) : null}
     </>
   );
@@ -883,10 +905,14 @@ export const AGENT_CSS = `
 .qa-tile-meta { display:flex; align-items:center; gap:6px; color:#e9edf5; font-size:12px; }
 .qa-tile-hide { font:inherit; font-size:10px; letter-spacing:.08em; text-transform:uppercase; cursor:pointer;
   color:#7fe0d6; background:transparent; border:0; padding:0; }
+.qa-tile-show { position:fixed; right:16px; bottom:108px; z-index:60; font:inherit; font-size:11px;
+  letter-spacing:.08em; text-transform:uppercase; cursor:pointer; color:#06110f; background:#7fe0d6;
+  border:0; border-radius:999px; padding:7px 12px; box-shadow:0 8px 20px rgba(0,0,0,.4); }
 @media (max-width: 720px) {
   .qa-tile { width:40px; height:40px; min-height:40px; padding:0; border-radius:999px; overflow:hidden; right:10px; bottom:96px; }
   .qa-tile .qa-face, .qa-tile .qa-mono { width:40px; height:40px; border-radius:999px; }
   .qa-tile-meta, .qa-tile-hide { display:none; }
+  .qa-tile-show { right:10px; bottom:96px; }
   .qa-presets { grid-template-columns:repeat(3, minmax(0, 1fr)); }
 }
 .qh-panel .qa-picker { background:transparent; border:0; box-shadow:none; padding:0; }
